@@ -1,9 +1,11 @@
 //! Skill discovery, directory copying, and dependency installation.
 
 use anyhow::Context;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::error::bail;
 use crate::Result;
 
 use skilllite_core::skill::discovery::SKILL_SEARCH_DIRS;
@@ -122,53 +124,107 @@ const COPY_EXCLUDE_FILES: &[&str] = &[".DS_Store", "Thumbs.db"];
 const COPY_EXCLUDE_EXTENSIONS: &[&str] = &["pyc", "pyo"];
 
 pub(in crate::skill) fn copy_skill(src: &Path, dest: &Path) -> Result<()> {
+    let src_root = fs::canonicalize(src)
+        .with_context(|| format!("Failed to resolve skill directory: {}", src.display()))?;
+    // Reject an escaping or dangling symlink before replacing an existing install.
+    walk_skill_tree(src, &src_root, &mut HashSet::new(), None)?;
     if dest.exists() {
         fs::remove_dir_all(dest)
             .with_context(|| format!("Failed to remove existing skill: {}", dest.display()))?;
     }
-    copy_dir_filtered(src, dest)?;
+    walk_skill_tree(src, &src_root, &mut HashSet::new(), Some(dest))?;
     Ok(())
 }
 
-fn copy_dir_filtered(src: &Path, dest: &Path) -> Result<()> {
-    fs::create_dir_all(dest)
-        .with_context(|| format!("Failed to create directory: {}", dest.display()))?;
+/// Copy `src` into `dest`, or only validate when `dest` is `None`.
+///
+/// Symlinks are canonicalized. A target outside `src_root` is refused. Directory
+/// cycles are stopped with `visiting` so a link back to an ancestor cannot recurse.
+fn walk_skill_tree(
+    src: &Path,
+    src_root: &Path,
+    visiting: &mut HashSet<PathBuf>,
+    dest: Option<&Path>,
+) -> Result<()> {
+    let here =
+        fs::canonicalize(src).with_context(|| format!("Failed to resolve {}", src.display()))?;
+    if !here.starts_with(src_root) {
+        bail!(
+            "Refusing to copy a symlink that escapes the skill directory: {} -> {}",
+            src.display(),
+            here.display()
+        );
+    }
+    if !visiting.insert(here.clone()) {
+        return Ok(());
+    }
+    if let Some(dest) = dest {
+        fs::create_dir_all(dest)
+            .with_context(|| format!("Failed to create directory: {}", dest.display()))?;
+    }
     for entry in fs::read_dir(src)?.flatten() {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
+        let src_path = entry.path();
 
-        if COPY_EXCLUDE_DIRS.iter().any(|d| {
-            if d.contains('*') {
-                let prefix = d.trim_end_matches('*').trim_end_matches('.');
-                name_str.ends_with(prefix) || name_str.starts_with(prefix)
-            } else {
-                name_str == *d
-            }
-        }) && entry.path().is_dir()
-        {
+        if excluded_dir_name(&name_str) && src_path.is_dir() {
             continue;
         }
-
         if COPY_EXCLUDE_FILES.contains(&name_str.as_ref()) {
             continue;
         }
-
-        if let Some(ext) = entry.path().extension().and_then(|e| e.to_str()) {
+        if let Some(ext) = src_path.extension().and_then(|e| e.to_str()) {
             if COPY_EXCLUDE_EXTENSIONS.contains(&ext) {
                 continue;
             }
         }
 
-        let src_path = entry.path();
-        let dest_path = dest.join(&name);
-        if src_path.is_dir() {
-            copy_dir_filtered(&src_path, &dest_path)?;
-        } else {
-            fs::copy(&src_path, &dest_path)
+        let file_type = entry
+            .file_type()
+            .with_context(|| format!("Failed to read file type: {}", src_path.display()))?;
+        let dest_path = dest.map(|dir| dir.join(&name));
+        if file_type.is_symlink() {
+            let canon = fs::canonicalize(&src_path).with_context(|| {
+                format!(
+                    "Refusing to copy a dangling symlink: {}",
+                    src_path.display()
+                )
+            })?;
+            if !canon.starts_with(src_root) {
+                bail!(
+                    "Refusing to copy a symlink that escapes the skill directory: {} -> {}",
+                    src_path.display(),
+                    canon.display()
+                );
+            }
+            if canon.is_dir() {
+                walk_skill_tree(&canon, src_root, visiting, dest_path.as_deref())?;
+            } else if let Some(dest_path) = dest_path.as_deref() {
+                fs::copy(&canon, dest_path)
+                    .with_context(|| format!("Failed to copy: {}", src_path.display()))?;
+            }
+            continue;
+        }
+        if file_type.is_dir() {
+            walk_skill_tree(&src_path, src_root, visiting, dest_path.as_deref())?;
+        } else if let Some(dest_path) = dest_path.as_deref() {
+            fs::copy(&src_path, dest_path)
                 .with_context(|| format!("Failed to copy: {}", src_path.display()))?;
         }
     }
+    visiting.remove(&here);
     Ok(())
+}
+
+fn excluded_dir_name(name: &str) -> bool {
+    COPY_EXCLUDE_DIRS.iter().any(|pattern| {
+        if pattern.contains('*') {
+            let prefix = pattern.trim_end_matches('*').trim_end_matches('.');
+            name.ends_with(prefix) || name.starts_with(prefix)
+        } else {
+            name == *pattern
+        }
+    })
 }
 
 // ─── Dependency Installation ────────────────────────────────────────────────
@@ -206,4 +262,99 @@ pub(in crate::skill) fn install_skill_deps(skills_dir: &Path, installed: &[Strin
         }
     }
     messages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_skill;
+    use std::fs;
+
+    fn skill_with_readme(dir: &std::path::Path) {
+        fs::write(dir.join("SKILL.md"), "---\nname: demo\n---\n中文说明\n").expect("skill md");
+        let scripts = dir.join("scripts");
+        fs::create_dir_all(&scripts).expect("scripts");
+        fs::write(scripts.join("报告.py"), "print('中文')\n").expect("script");
+    }
+
+    #[test]
+    fn copy_skill_keeps_unicode_script_inside_the_skill_directory() {
+        let src = tempfile::tempdir().expect("src");
+        let dest_root = tempfile::tempdir().expect("dest");
+        skill_with_readme(src.path());
+
+        copy_skill(src.path(), &dest_root.path().join("demo")).expect("copy");
+
+        assert_eq!(
+            fs::read_to_string(dest_root.path().join("demo/scripts/报告.py")).expect("read"),
+            "print('中文')\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_skill_rejects_symlink_file_that_points_outside_the_skill_directory() {
+        let src = tempfile::tempdir().expect("src");
+        let dest_root = tempfile::tempdir().expect("dest");
+        let dest = dest_root.path().join("demo");
+        fs::create_dir_all(&dest).expect("existing dest");
+        fs::write(dest.join("keep.txt"), "已安装").expect("existing file");
+        skill_with_readme(src.path());
+        let outside = tempfile::NamedTempFile::new().expect("outside");
+        fs::write(outside.path(), "保留 中文").expect("seed outside");
+        std::os::unix::fs::symlink(outside.path(), src.path().join("leak")).expect("symlink");
+
+        let err = copy_skill(src.path(), &dest).expect_err("symlink file must fail");
+
+        assert!(err.to_string().contains("symlink"), "err={err}");
+        assert_eq!(
+            fs::read_to_string(outside.path()).expect("outside unchanged"),
+            "保留 中文"
+        );
+        assert_eq!(
+            fs::read_to_string(dest.join("keep.txt")).expect("dest unchanged"),
+            "已安装"
+        );
+        assert!(!dest.join("leak").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_skill_rejects_symlink_directory_that_points_outside_the_skill_directory() {
+        let src = tempfile::tempdir().expect("src");
+        let dest_root = tempfile::tempdir().expect("dest");
+        skill_with_readme(src.path());
+        let outside = tempfile::tempdir().expect("outside dir");
+        fs::write(outside.path().join("secret.txt"), "保留 中文").expect("secret");
+        std::os::unix::fs::symlink(outside.path(), src.path().join("linked")).expect("symlink dir");
+
+        let err = copy_skill(src.path(), &dest_root.path().join("demo"))
+            .expect_err("symlink dir must fail");
+
+        assert!(err.to_string().contains("symlink"), "err={err}");
+        assert_eq!(
+            fs::read_to_string(outside.path().join("secret.txt")).expect("secret unchanged"),
+            "保留 中文"
+        );
+        assert!(!dest_root.path().join("demo/linked/secret.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_skill_copies_an_in_tree_symlink_and_stops_a_directory_cycle() {
+        let src = tempfile::tempdir().expect("src");
+        let dest_root = tempfile::tempdir().expect("dest");
+        skill_with_readme(src.path());
+        std::os::unix::fs::symlink("报告.py", src.path().join("scripts/alias.py")).expect("alias");
+        std::os::unix::fs::symlink(".", src.path().join("loop")).expect("cycle");
+
+        copy_skill(src.path(), &dest_root.path().join("demo")).expect("copy");
+
+        let dest = dest_root.path().join("demo");
+        assert_eq!(
+            fs::read_to_string(dest.join("scripts/alias.py")).expect("alias bytes"),
+            "print('中文')\n"
+        );
+        assert!(dest.join("SKILL.md").is_file());
+        assert!(!dest.join("loop/loop/loop/SKILL.md").exists());
+    }
 }

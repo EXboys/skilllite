@@ -325,6 +325,8 @@ skilllite list                              # 列出所有已安装 skills
 skilllite remove <skill-name>               # 移除已安装的 skill
 ```
 
+`skilllite add` 会在进入沙箱之前，于宿主机上复制技能目录。指向该目录之外的符号链接会被拒绝，已安装的副本保持不变。
+
 ### 框架集成
 
 `langchain-skilllite` 已收录进 LangChain 官方 Python 集成目录，作为**外部** Tool 提供方（`SkillLiteTool`）。见 [providers 目录](https://docs.langchain.com/oss/python/integrations/providers/all_providers)（[文档 PR #5347](https://github.com/langchain-ai/docs/pull/5347)）。包由本项目独立维护，不是 LangChain 一等组件。

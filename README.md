@@ -365,6 +365,8 @@ skilllite list                              # List all installed skills
 skilllite remove <skill-name>               # Remove an installed skill
 ```
 
+`skilllite add` copies the skill directory on the host before any sandbox runs. A symlink whose target is outside that directory is refused, and an existing install is left in place.
+
 ### Framework Integration
 
 `langchain-skilllite` is listed in LangChain’s official Python integrations catalog as an **external** tool provider (`SkillLiteTool`). See the [providers catalog](https://docs.langchain.com/oss/python/integrations/providers/all_providers) ([docs PR #5347](https://github.com/langchain-ai/docs/pull/5347)). The package is independently maintained; it is not a LangChain first-party component.

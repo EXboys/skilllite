@@ -68,7 +68,7 @@ pip install langchain-skilllite
 skilllite init             # 初始化项目（沙箱 + .skills/ + 下载 skills）
 skilllite init --skip-deps # 跳过依赖安装
 skilllite status           # 检查安装状态
-skilllite add owner/repo   # 从 GitHub 添加 skills
+skilllite add owner/repo   # 从 GitHub 添加 skills（指向技能目录之外的符号链接会被拒绝）
 skilllite list             # 列出已安装的 skills
 skilllite chat             # 交互式 Agent 对话
 skilllite mcp              # 启动 MCP 服务器 (需要 pip install skilllite[mcp])
