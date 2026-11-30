@@ -68,7 +68,7 @@ pip install langchain-skilllite
 skilllite init             # Initialize project (sandbox + .skills/ + download skills)
 skilllite init --skip-deps # Skip dependency installation
 skilllite status           # Check installation status
-skilllite add owner/repo   # Add skills from GitHub
+skilllite add owner/repo   # Add skills from GitHub (symlinks outside the skill directory are refused)
 skilllite list             # List installed skills
 skilllite chat             # Interactive agent chat
 skilllite mcp              # Start MCP server (requires pip install skilllite[mcp])
