@@ -10,7 +10,7 @@ use crate::Result;
 use anyhow::Context;
 use rusqlite::Connection;
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::types::{FunctionDef, ToolDefinition, ToolResult};
 
@@ -263,13 +263,7 @@ async fn execute_memory_write(
         .unwrap_or(false);
 
     let memory_dir = chat_root.join("memory");
-    let file_path = memory_dir.join(rel_path);
-
-    // Security: ensure path stays within memory directory
-    let normalized = normalize_memory_path(&file_path);
-    if !normalized.starts_with(&memory_dir) {
-        bail!("Path escapes memory directory: {}", rel_path);
-    }
+    let (file_path, rel_path) = resolve_memory_write_path(&memory_dir, rel_path)?;
 
     // Create parent directories
     if let Some(parent) = file_path.parent() {
@@ -295,7 +289,7 @@ async fn execute_memory_write(
     }
     let conn = Connection::open(&idx_path).context("Failed to open memory index")?;
     skilllite_executor::memory::ensure_index(&conn)?;
-    skilllite_executor::memory::index_file(&conn, rel_path, &final_content)?;
+    skilllite_executor::memory::index_file(&conn, &rel_path, &final_content)?;
 
     // Index for vector when enabled
     #[cfg(feature = "memory_vector")]
@@ -321,7 +315,7 @@ async fn execute_memory_write(
                         )?;
                         skilllite_executor::memory::index_file_vec(
                             &conn,
-                            rel_path,
+                            &rel_path,
                             &chunks,
                             &embeddings,
                         )?;
@@ -553,6 +547,102 @@ pub fn reindex_memory_markdown_files(
 
 // ─── Path helpers ───────────────────────────────────────────────────────────
 
+/// Resolve `rel_path` to a regular file inside `memory_dir`.
+///
+/// `..` is removed lexically before any filesystem access, then every existing
+/// component is rejected when it is a symlink. The returned path is the
+/// canonical memory root joined with that normalized relative path, so a
+/// symlink cannot redirect the write.
+fn resolve_memory_write_path(memory_dir: &Path, rel_path: &str) -> Result<(PathBuf, String)> {
+    if rel_path.contains('\0') {
+        bail!("Path escapes memory directory: {}", rel_path);
+    }
+    let raw = Path::new(rel_path);
+    if raw.is_absolute() {
+        bail!("Path escapes memory directory: {}", rel_path);
+    }
+    let normalized = normalize_memory_path(&memory_dir.join(raw));
+    if !normalized.starts_with(memory_dir) {
+        bail!("Path escapes memory directory: {}", rel_path);
+    }
+    let relative = normalized.strip_prefix(memory_dir).map_err(|_| {
+        crate::Error::validation(format!("Path escapes memory directory: {rel_path}"))
+    })?;
+    if relative.as_os_str().is_empty() {
+        bail!("Path escapes memory directory: {}", rel_path);
+    }
+
+    match std::fs::symlink_metadata(memory_dir) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+            bail!("Path escapes memory directory: {}", rel_path);
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            skilllite_fs::create_dir_all(memory_dir)?;
+        }
+        Err(err) => return Err(err.into()),
+    }
+
+    let root = std::fs::canonicalize(memory_dir).with_context(|| {
+        format!(
+            "Failed to resolve memory directory: {}",
+            memory_dir.display()
+        )
+    })?;
+    let mut cursor = root.clone();
+    let parts: Vec<_> = relative.components().collect();
+    for (index, component) in parts.iter().enumerate() {
+        let std::path::Component::Normal(part) = component else {
+            bail!("Path escapes memory directory: {}", rel_path);
+        };
+        cursor.push(part);
+        let is_last = index + 1 == parts.len();
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                bail!("Path escapes memory directory: {}", rel_path);
+            }
+            Ok(meta) if meta.is_dir() && is_last => {
+                bail!("Path escapes memory directory: {}", rel_path);
+            }
+            Ok(meta) if !meta.is_dir() && !is_last => {
+                bail!("Path escapes memory directory: {}", rel_path);
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let parent = cursor.parent().ok_or_else(|| {
+                    crate::Error::validation(format!("Path escapes memory directory: {rel_path}"))
+                })?;
+                let parent_real = std::fs::canonicalize(parent).with_context(|| {
+                    format!("Failed to resolve memory parent: {}", parent.display())
+                })?;
+                if !parent_real.starts_with(&root) {
+                    bail!("Path escapes memory directory: {}", rel_path);
+                }
+                return Ok((root.join(relative), memory_rel_key(relative)));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+
+    let real = std::fs::canonicalize(&cursor)
+        .with_context(|| format!("Failed to resolve memory file: {}", cursor.display()))?;
+    if !real.starts_with(&root) {
+        bail!("Path escapes memory directory: {}", rel_path);
+    }
+    Ok((cursor, memory_rel_key(relative)))
+}
+
+fn memory_rel_key(relative: &Path) -> String {
+    relative
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Normalize a path by resolving `.` and `..` components without filesystem access.
 fn normalize_memory_path(path: &Path) -> std::path::PathBuf {
     let mut components = Vec::new();
@@ -566,4 +656,164 @@ fn normalize_memory_path(path: &Path) -> std::path::PathBuf {
         }
     }
     components.iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    fn write_args(rel_path: &str, content: &str) -> serde_json::Value {
+        json!({
+            "rel_path": rel_path,
+            "content": content
+        })
+    }
+
+    #[tokio::test]
+    async fn memory_write_stores_unicode_notes_inside_memory() {
+        let root = tempfile::tempdir().unwrap();
+        let result = execute_memory_write(
+            &write_args("偏好/主题.md", "保留 中文 😀"),
+            root.path(),
+            "default",
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(result.contains("偏好/主题.md"));
+        assert_eq!(
+            fs::read_to_string(root.path().join("memory/偏好/主题.md")).unwrap(),
+            "保留 中文 😀"
+        );
+    }
+
+    #[tokio::test]
+    async fn memory_write_rejects_parent_directory_escape() {
+        let root = tempfile::tempdir().unwrap();
+        let err = execute_memory_write(
+            &write_args("../../escaped.md", "pwned"),
+            root.path(),
+            "default",
+            false,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("Path escapes memory directory"));
+        assert!(!root.path().join("escaped.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn memory_write_does_not_follow_a_symlink_file() {
+        let root = tempfile::tempdir().unwrap();
+        let memory = root.path().join("memory");
+        fs::create_dir_all(&memory).unwrap();
+        let outside = root.path().join("outside.txt");
+        fs::write(&outside, "保留 中文").unwrap();
+        std::os::unix::fs::symlink(&outside, memory.join("leak")).unwrap();
+
+        let result = execute_memory_write(
+            &write_args("leak", "pwned"),
+            root.path(),
+            "default",
+            false,
+            None,
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "symlink file write must fail, got {result:?}"
+        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("Path escapes memory directory"));
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "保留 中文");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn memory_write_does_not_follow_a_symlink_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let memory = root.path().join("memory");
+        fs::create_dir_all(&memory).unwrap();
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, memory.join("sub")).unwrap();
+
+        let result = execute_memory_write(
+            &write_args("sub/secret.md", "pwned"),
+            root.path(),
+            "default",
+            false,
+            None,
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "symlink directory write must fail, got {result:?}"
+        );
+        assert!(!outside.join("secret.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn memory_write_lexical_dotdot_does_not_escape_through_a_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let memory = root.path().join("memory");
+        fs::create_dir_all(&memory).unwrap();
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, memory.join("sub")).unwrap();
+
+        let result = execute_memory_write(
+            &write_args("sub/../escaped.md", "pwned"),
+            root.path(),
+            "default",
+            false,
+            None,
+        )
+        .await;
+        assert!(
+            !root.path().join("escaped.md").exists(),
+            "lexical .. through a symlink wrote outside memory: {result:?}"
+        );
+        if let Ok(message) = &result {
+            assert!(
+                message.contains("escaped.md") || message.contains("memory"),
+                "{message}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(memory.join("escaped.md")).expect("normalized write stays inside"),
+            "pwned"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn memory_write_rejects_a_symlinked_memory_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.path().join("memory")).unwrap();
+
+        let result = execute_memory_write(
+            &write_args("notes.md", "pwned"),
+            root.path(),
+            "default",
+            false,
+            None,
+        )
+        .await;
+        assert!(
+            result.is_err(),
+            "symlinked memory directory must fail, got {result:?}"
+        );
+        assert!(!outside.join("notes.md").exists());
+    }
 }

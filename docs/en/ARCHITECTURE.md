@@ -491,7 +491,7 @@ registry.register(memory::tools());
 | Tool | Description |
 |------|-------------|
 | `memory_search` | Search historical conversation memory |
-| `memory_write` | Write new memory |
+| `memory_write` | Write new memory inside the memory directory. Symlinks and paths that leave that directory are refused |
 | `memory_list` | List all memories |
 
 **Evolution extracted knowledge** (workspace `memory/evolution/`): five dimensions with monthly `YYYY-MM.md` shards per folder; after each memory-evolution write, the engine regenerates **`YYYY-MM.rollup.md`** deduplicated summaries (append-only shard content is unchanged). Rollups are indexed for BM25 like other evolution markdown.
