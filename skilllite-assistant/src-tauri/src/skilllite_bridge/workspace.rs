@@ -165,14 +165,69 @@ fn reveal_path_in_os(path: &std::path::Path) -> Result<(), String> {
 
 type FileWithMtime = (String, std::time::SystemTime);
 
+const SYMLINK_REJECTED: &str = "路径包含符号链接，已拒绝";
+
+/// `std::fs` reads and writes follow symlinks. A lexical prefix check still
+/// treats `workspace/leak` as inside the workspace when `leak` points outside.
+/// Refuse a symlink at `anchor` or at any existing component under it.
+/// A missing component is allowed so a new file can be created.
+fn reject_symlink_components(
+    anchor: &std::path::Path,
+    candidate: &std::path::Path,
+) -> Result<(), String> {
+    match std::fs::symlink_metadata(anchor) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(SYMLINK_REJECTED.to_string());
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.to_string()),
+    }
+    let rest = candidate
+        .strip_prefix(anchor)
+        .map_err(|_| "路径超出工作区范围".to_string())?;
+    let mut cursor = anchor.to_path_buf();
+    for component in rest.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err("路径超出工作区范围".to_string());
+        };
+        cursor.push(name);
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(SYMLINK_REJECTED.to_string());
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn path_is_symlink(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn entry_is_symlink(entry: &std::fs::DirEntry) -> bool {
+    match entry.file_type() {
+        Ok(kind) => kind.is_symlink(),
+        Err(_) => true,
+    }
+}
+
 fn collect_md_files(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<FileWithMtime>) {
-    if !dir.is_dir() {
+    if path_is_symlink(dir) || !dir.is_dir() {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for e in entries.flatten() {
+        if entry_is_symlink(&e) {
+            continue;
+        }
         let p = e.path();
         if p.is_dir() {
             collect_md_files(&p, base, out);
@@ -193,7 +248,7 @@ fn collect_output_files_inner(
     base: &std::path::Path,
     out: &mut Vec<FileWithMtime>,
 ) {
-    if !dir.is_dir() {
+    if path_is_symlink(dir) || !dir.is_dir() {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -203,6 +258,9 @@ fn collect_output_files_inner(
         "md", "html", "htm", "txt", "json", "csv", "png", "jpg", "jpeg", "gif", "webp", "svg",
     ];
     for e in entries.flatten() {
+        if entry_is_symlink(&e) {
+            continue;
+        }
         let p = e.path();
         if p.is_dir() {
             collect_output_files_inner(&p, base, out);
@@ -237,7 +295,7 @@ fn load_memory_files(chat_root: &std::path::Path) -> Vec<String> {
 
 fn load_log_files(chat_root: &std::path::Path) -> Vec<String> {
     let transcripts_dir = chat_root.join("transcripts");
-    if !transcripts_dir.is_dir() {
+    if path_is_symlink(&transcripts_dir) || !transcripts_dir.is_dir() {
         return vec![];
     }
     let Ok(entries) = std::fs::read_dir(&transcripts_dir) else {
@@ -246,6 +304,9 @@ fn load_log_files(chat_root: &std::path::Path) -> Vec<String> {
     let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 24 * 60 * 60);
     let mut out: Vec<FileWithMtime> = Vec::new();
     for e in entries.flatten() {
+        if entry_is_symlink(&e) {
+            continue;
+        }
         let p = e.path();
         if p.extension().is_none_or(|e| e != "jsonl") {
             continue;
@@ -267,10 +328,12 @@ fn load_log_files(chat_root: &std::path::Path) -> Vec<String> {
 pub fn read_log_file(filename: &str) -> Result<String, String> {
     validate_transcript_log_filename(filename)?;
     let chat_root = skilllite_chat_root();
-    let full_path = chat_root.join("transcripts").join(filename);
+    let transcripts = chat_root.join("transcripts");
+    let full_path = transcripts.join(filename);
     if !full_path.starts_with(&chat_root) {
         return Err("Path escape".to_string());
     }
+    reject_symlink_components(&transcripts, &full_path)?;
     std::fs::read_to_string(&full_path).map_err(|e| e.to_string())
 }
 
@@ -410,6 +473,7 @@ pub fn read_output_file(relative_path: &str, workspace: Option<String>) -> Resul
     if !full_path.starts_with(&base) {
         return Err("Path escape".to_string());
     }
+    reject_symlink_components(&base, &full_path)?;
     std::fs::read_to_string(&full_path).map_err(|e| e.to_string())
 }
 
@@ -423,6 +487,7 @@ pub fn read_output_file_base64(
     if !full_path.starts_with(&base) {
         return Err("Path escape".to_string());
     }
+    reject_symlink_components(&base, &full_path)?;
     let bytes = std::fs::read(&full_path).map_err(|e| e.to_string())?;
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
@@ -430,10 +495,12 @@ pub fn read_output_file_base64(
 pub fn read_memory_file(relative_path: &str) -> Result<String, String> {
     validate_chat_subdir_relative(relative_path)?;
     let chat_root = skilllite_chat_root();
-    let full_path = chat_root.join("memory").join(relative_path);
+    let memory_dir = chat_root.join("memory");
+    let full_path = memory_dir.join(relative_path);
     if !full_path.starts_with(&chat_root) {
         return Err("Path escape".to_string());
     }
+    reject_symlink_components(&memory_dir, &full_path)?;
     std::fs::read_to_string(&full_path).map_err(|e| e.to_string())
 }
 
@@ -533,6 +600,7 @@ fn resolve_under_workspace(
     if !normalized.starts_with(workspace_canon) {
         return Err("路径超出工作区范围".to_string());
     }
+    reject_symlink_components(workspace_canon, &normalized)?;
     Ok(normalized)
 }
 
@@ -661,6 +729,9 @@ fn walk_workspace_entries(
         *truncated = true;
         return Ok(());
     }
+    if path_is_symlink(dir) {
+        return Ok(());
+    }
     let read = match std::fs::read_dir(dir) {
         Ok(read) => read,
         Err(e) => {
@@ -683,6 +754,9 @@ fn walk_workspace_entries(
         if out.len() >= WORKSPACE_LIST_MAX_ENTRIES {
             *truncated = true;
             break;
+        }
+        if entry_is_symlink(&e) {
+            continue;
         }
         let path = e.path();
         let name = e.file_name();
@@ -836,10 +910,8 @@ mod workspace_path_tests {
 
     #[test]
     fn explicit_workspace_does_not_float_to_parent_skill_root() {
-        let base = std::env::temp_dir().join(format!(
-            "skilllite_ws_explicit_root_{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("skilllite_ws_explicit_root_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let parent = base.join("parent");
         let child = parent.join("test");
@@ -857,5 +929,163 @@ mod workspace_path_tests {
             .collect();
         assert!(paths.contains(&"only-in-child.txt"), "{:?}", paths);
         assert!(!paths.contains(&"only-in-parent.txt"), "{:?}", paths);
+    }
+
+    #[test]
+    fn write_and_read_workspace_keeps_non_ascii_filename() {
+        let tmp = std::env::temp_dir().join(format!(
+            "skilllite_ws_unicode_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let ws = tmp.to_string_lossy().into_owned();
+        let body = "保留 中文 😀";
+        write_workspace_text_file(&ws, "报告.md", body).unwrap();
+        write_workspace_text_file(&ws, "报告.md", body).unwrap();
+        assert_eq!(read_workspace_text_file(&ws, "报告.md").unwrap(), body);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_and_read_workspace_refuse_symlink_file() {
+        let tmp = std::env::temp_dir().join(format!(
+            "skilllite_ws_symlink_file_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let outside = tmp.join("outside.txt");
+        let ws_dir = tmp.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(&outside, "secret-保留").unwrap();
+        std::os::unix::fs::symlink(&outside, ws_dir.join("leak")).unwrap();
+        let ws = ws_dir.to_string_lossy().into_owned();
+
+        let write_err = write_workspace_text_file(&ws, "leak", "pwned").unwrap_err();
+        assert!(write_err.contains("符号链接"), "{write_err}");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "secret-保留");
+
+        let read_err = read_workspace_text_file(&ws, "leak").unwrap_err();
+        assert!(read_err.contains("符号链接"), "{read_err}");
+        assert!(!read_err.contains("secret-保留"), "{read_err}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_workspace_text_file_refuses_symlink_directory() {
+        let tmp = std::env::temp_dir().join(format!(
+            "skilllite_ws_symlink_dir_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let outside_dir = tmp.join("outside");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let secret = outside_dir.join("secret.md");
+        std::fs::write(&secret, "保留 中文 😀").unwrap();
+        let ws_dir = tmp.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::os::unix::fs::symlink(&outside_dir, ws_dir.join("sub")).unwrap();
+        let ws = ws_dir.to_string_lossy().into_owned();
+
+        let err = write_workspace_text_file(&ws, "sub/secret.md", "pwned").unwrap_err();
+        assert!(err.contains("符号链接"), "{err}");
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "保留 中文 😀");
+
+        let read_err = read_workspace_text_file(&ws, "sub/secret.md").unwrap_err();
+        assert!(read_err.contains("符号链接"), "{read_err}");
+        assert!(!read_err.contains("保留"), "{read_err}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_workspace_entries_skips_symlink_paths() {
+        let tmp = std::env::temp_dir().join(format!(
+            "skilllite_ws_symlink_list_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let outside = tmp.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.md"), "secret-保留").unwrap();
+        let ws_dir = tmp.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(ws_dir.join("real.txt"), "ok").unwrap();
+        std::os::unix::fs::symlink(&outside, ws_dir.join("sub")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.md"), ws_dir.join("leak.md")).unwrap();
+
+        let got = list_workspace_entries(&ws_dir.to_string_lossy()).unwrap();
+        let paths: Vec<_> = got
+            .entries
+            .iter()
+            .map(|e| e.relative_path.as_str())
+            .collect();
+        assert!(paths.contains(&"real.txt"), "{paths:?}");
+        assert!(
+            !paths
+                .iter()
+                .any(|p| p.contains("secret") || *p == "sub" || *p == "leak.md"),
+            "{paths:?}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_output_file_refuses_symlink_file_and_directory() {
+        let tmp = std::env::temp_dir().join(format!(
+            "skilllite_ws_output_symlink_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let outside = tmp.join("outside.txt");
+        std::fs::write(&outside, "secret-保留").unwrap();
+        let project = tmp.join("project");
+        std::fs::create_dir_all(project.join("output")).unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("output").join("leak.txt")).unwrap();
+        let ws = project.to_string_lossy().into_owned();
+
+        let err = read_output_file("leak.txt", Some(ws.clone())).unwrap_err();
+        assert!(err.contains("符号链接"), "{err}");
+        assert!(!err.contains("secret-保留"), "{err}");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "secret-保留");
+
+        let outside_dir = tmp.join("outside-dir");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::write(outside_dir.join("secret.md"), "secret-保留").unwrap();
+        let linked = tmp.join("linked-project");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(&outside_dir, linked.join("output")).unwrap();
+        let err =
+            read_output_file("secret.md", Some(linked.to_string_lossy().into_owned())).unwrap_err();
+        assert!(err.contains("符号链接"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(outside_dir.join("secret.md")).unwrap(),
+            "secret-保留"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
