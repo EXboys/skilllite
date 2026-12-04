@@ -486,6 +486,8 @@ registry.register(memory::tools());
 | `preview.rs` | preview_server (built-in HTTP file server) |
 | `chat_data.rs` | chat_history, chat_plan, update_task_plan |
 
+Workspace file tools resolve each path component. `read_file`, `write_file`, `search_replace`, and `insert_lines` refuse a symlink whose target leaves the workspace, including a dangling symlink that would create a file outside it. `grep_files` and `list_directory` do not follow a symlink that leaves the directory being searched. A symlink that stays inside the workspace still works.
+
 **Memory Tools** (`extensions/memory.rs`):
 
 | Tool | Description |

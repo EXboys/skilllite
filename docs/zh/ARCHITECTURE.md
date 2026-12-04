@@ -484,6 +484,8 @@ registry.register(memory::tools());
 | `preview.rs` | preview_server（内置 HTTP 文件服务器） |
 | `chat_data.rs` | chat_history, chat_plan, update_task_plan |
 
+工作区文件工具会逐段解析路径。`read_file`、`write_file`、`search_replace` 和 `insert_lines` 会拒绝目标离开工作区的符号链接，包括会在工作区外创建文件的悬空符号链接。`grep_files` 和 `list_directory` 不会跟随离开当前目录的符号链接。指向工作区内部的符号链接仍然可用。
+
 **内存工具** (`extensions/memory.rs`)：
 
 | 工具 | 说明 |
