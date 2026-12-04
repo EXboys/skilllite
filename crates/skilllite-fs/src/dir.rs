@@ -15,6 +15,26 @@ pub enum PathKind {
     Dir,
 }
 
+/// True when `path` is a symlink whose target is missing or outside `root`.
+///
+/// Non-symlinks and symlinks that stay inside `root` return false. Callers that
+/// walk a directory use this so `read_dir` / `is_dir` cannot follow a link out.
+pub(crate) fn symlink_target_leaves(root: &Path, path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_symlink() {
+        return false;
+    }
+    let Ok(root_canon) = root.canonicalize() else {
+        return true;
+    };
+    match path.canonicalize() {
+        Ok(canon) => !canon.starts_with(&root_canon),
+        Err(_) => true,
+    }
+}
+
 /// 读取目录条目，返回 (完整路径, 是否目录)，已排序
 pub fn read_dir(path: &Path) -> Result<Vec<(std::path::PathBuf, bool)>> {
     let mut entries: Vec<_> = std::fs::read_dir(path)
@@ -128,6 +148,7 @@ fn list_dir_impl(
         .filter_map(|e| e.ok())
         .collect();
     items.sort_by_key(|e| e.file_name());
+    items.retain(|entry| !symlink_target_leaves(base, &entry.path()));
 
     for entry in items {
         let name = entry.file_name().to_string_lossy().to_string();
@@ -191,11 +212,12 @@ pub fn directory_tree(path: &Path, recursive: bool) -> Result<String> {
     out.push_str(&root_label);
     out.push('/');
     out.push('\n');
-    write_tree_children(path, "", 0, recursive, &mut out)?;
+    write_tree_children(path, path, "", 0, recursive, &mut out)?;
     Ok(out)
 }
 
 fn write_tree_children(
+    root: &Path,
     dir: &Path,
     prefix: &str,
     depth: usize,
@@ -207,6 +229,7 @@ fn write_tree_children(
         .filter_map(|e| e.ok())
         .collect();
     items.sort_by_key(|e| e.file_name());
+    items.retain(|entry| !symlink_target_leaves(root, &entry.path()));
 
     let len = items.len();
     for (i, entry) in items.into_iter().enumerate() {
@@ -239,7 +262,7 @@ fn write_tree_children(
             out.push('\n');
             let next_prefix = format!("{}{}", prefix, if is_last { "    " } else { "│   " });
             if recursive && !TREE_SKIP_DIRS.contains(&name.as_str()) {
-                write_tree_children(&entry_path, &next_prefix, depth + 1, recursive, out)?;
+                write_tree_children(root, &entry_path, &next_prefix, depth + 1, recursive, out)?;
             }
         } else {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);

@@ -40,6 +40,7 @@ pub fn grep_directory(
     let mut files_matched = 0usize;
     grep_recursive(
         path,
+        path,
         base,
         re,
         include,
@@ -54,6 +55,7 @@ pub fn grep_directory(
 #[allow(clippy::too_many_arguments)]
 fn grep_recursive(
     dir: &Path,
+    root: &Path,
     base: Option<&Path>,
     re: &Regex,
     include: Option<&str>,
@@ -70,6 +72,9 @@ fn grep_recursive(
         if results.len() >= max_matches {
             return Ok(());
         }
+        if crate::dir::symlink_target_leaves(root, &path) {
+            continue;
+        }
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -81,6 +86,7 @@ fn grep_recursive(
             }
             grep_recursive(
                 &path,
+                root,
                 base,
                 re,
                 include,

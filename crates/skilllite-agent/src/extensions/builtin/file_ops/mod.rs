@@ -448,3 +448,184 @@ mod misplaced_output_path_tests {
         assert!(reject_misplaced_output_style_write_file_path("src/lib.rs").is_ok());
     }
 }
+
+#[cfg(test)]
+mod workspace_symlink_tests {
+    use super::{execute_read_file, execute_write_file};
+    use serde_json::json;
+    use std::fs;
+    use std::path::Path;
+
+    fn write_workspace_file(
+        workspace: &Path,
+        path: &str,
+        content: &str,
+        append: bool,
+    ) -> crate::Result<String> {
+        execute_write_file(
+            &json!({
+                "path": path,
+                "content": content,
+                "append": append
+            }),
+            workspace,
+            None,
+        )
+    }
+
+    #[test]
+    fn write_file_keeps_unicode_file_inside_the_workspace() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let written = write_workspace_file(workspace.path(), "报告.md", "保留 中文 😀", false)
+            .expect("write");
+        assert!(written.contains("报告.md"), "written={written}");
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("报告.md")).expect("read"),
+            "保留 中文 😀"
+        );
+    }
+
+    #[test]
+    fn write_file_rejects_parent_directory_escape() {
+        let parent = tempfile::tempdir().expect("parent");
+        let workspace = parent.path().join("ws");
+        fs::create_dir(&workspace).expect("workspace");
+
+        let err = write_workspace_file(&workspace, "../escaped.txt", "pwned", false)
+            .expect_err("parent traversal must fail");
+        assert!(err.to_string().contains("escapes"), "err={err}");
+        assert!(!parent.path().join("escaped.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_rejects_symlink_that_points_outside_the_workspace() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let outside = tempfile::NamedTempFile::new().expect("outside file");
+        fs::write(outside.path(), "保留 中文").expect("seed outside");
+        std::os::unix::fs::symlink(outside.path(), workspace.path().join("leak")).expect("symlink");
+
+        let err = write_workspace_file(workspace.path(), "leak", "pwned", false)
+            .expect_err("symlink write must fail");
+        assert!(err.to_string().contains("symlink"), "err={err}");
+        assert_eq!(
+            fs::read_to_string(outside.path()).expect("read outside"),
+            "保留 中文"
+        );
+
+        let err = write_workspace_file(workspace.path(), "leak", "more", true)
+            .expect_err("symlink append must fail");
+        assert!(err.to_string().contains("symlink"), "err={err}");
+        assert_eq!(
+            fs::read_to_string(outside.path()).expect("read outside"),
+            "保留 中文"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_rejects_a_new_file_under_a_symlinked_directory() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let outside = tempfile::tempdir().expect("outside dir");
+        std::os::unix::fs::symlink(outside.path(), workspace.path().join("linked"))
+            .expect("symlink dir");
+
+        let err = write_workspace_file(workspace.path(), "linked/pwn.txt", "pwned", false)
+            .expect_err("symlink dir write must fail");
+        assert!(err.to_string().contains("symlink"), "err={err}");
+        assert!(!outside.path().join("pwn.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_rejects_a_dangling_symlink_that_would_create_an_outside_file() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let outside = tempfile::tempdir().expect("outside dir");
+        std::os::unix::fs::symlink(
+            outside.path().join("newfile"),
+            workspace.path().join("dangling"),
+        )
+        .expect("dangling symlink");
+
+        let err = write_workspace_file(workspace.path(), "dangling", "created", false)
+            .expect_err("dangling symlink write must fail");
+        assert!(err.to_string().contains("symlink"), "err={err}");
+        assert!(!outside.path().join("newfile").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_follows_a_symlink_that_stays_inside_the_workspace() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        fs::write(workspace.path().join("real.md"), "old").expect("seed");
+        std::os::unix::fs::symlink("real.md", workspace.path().join("alias.md")).expect("alias");
+
+        write_workspace_file(workspace.path(), "alias.md", "保留 中文 😀", false)
+            .expect("in-workspace symlink");
+        assert_eq!(
+            fs::read_to_string(workspace.path().join("real.md")).expect("read real"),
+            "保留 中文 😀"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_and_search_replace_reject_a_symlink_outside_the_workspace() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let outside = tempfile::NamedTempFile::new().expect("outside file");
+        fs::write(outside.path(), "保留 中文").expect("seed outside");
+        std::os::unix::fs::symlink(outside.path(), workspace.path().join("leak")).expect("symlink");
+
+        let err = execute_read_file(&json!({"path": "leak"}), workspace.path())
+            .expect_err("symlink read must fail");
+        assert!(err.to_string().contains("symlink"), "err={err}");
+        assert!(!err.to_string().contains("保留 中文"), "err={err}");
+
+        let err = super::search_replace::execute_search_replace(
+            &json!({
+                "path": "leak",
+                "old_string": "保留",
+                "new_string": "pwned"
+            }),
+            workspace.path(),
+            None,
+        )
+        .expect_err("symlink replace must fail");
+        assert!(err.to_string().contains("symlink"), "err={err}");
+        assert_eq!(
+            fs::read_to_string(outside.path()).expect("read outside"),
+            "保留 中文"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grep_and_list_do_not_follow_a_directory_symlink_outside_the_workspace() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let outside = tempfile::tempdir().expect("outside dir");
+        fs::write(outside.path().join("secret.txt"), "保留 中文 SECRET").expect("secret");
+        std::os::unix::fs::symlink(outside.path(), workspace.path().join("linked"))
+            .expect("symlink dir");
+        fs::write(workspace.path().join("notes.md"), "INSIDE 保留").expect("inside");
+
+        let listed = super::execute_list_directory(
+            &json!({"path": ".", "recursive": true}),
+            workspace.path(),
+        )
+        .expect("list");
+        assert!(!listed.contains("secret.txt"), "listed={listed}");
+        assert!(listed.contains("notes.md"), "listed={listed}");
+
+        let found =
+            super::execute_grep_files(&json!({"pattern": "SECRET", "path": "."}), workspace.path())
+                .expect("grep");
+        assert!(!found.contains("SECRET"), "found={found}");
+        assert!(!found.contains("保留 中文"), "found={found}");
+
+        let inside =
+            super::execute_grep_files(&json!({"pattern": "INSIDE", "path": "."}), workspace.path())
+                .expect("grep inside");
+        assert!(inside.contains("notes.md"), "inside={inside}");
+        assert!(inside.contains("INSIDE 保留"), "inside={inside}");
+    }
+}

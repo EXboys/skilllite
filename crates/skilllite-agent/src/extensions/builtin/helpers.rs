@@ -207,17 +207,27 @@ pub(super) fn resolve_within_workspace(path: &str, workspace: &Path) -> Result<P
         }
     }
 
+    reject_symlink_escape(workspace, &normalized)?;
     Ok(normalized)
 }
 
 pub(super) fn resolve_within_workspace_or_output(path: &str, workspace: &Path) -> Result<PathBuf> {
-    if let Ok(resolved) = resolve_within_workspace(path, workspace) {
-        return Ok(resolved);
+    let input = Path::new(path);
+    let workspace_resolved = if input.is_absolute() {
+        input.to_path_buf()
+    } else {
+        workspace.join(input)
+    };
+    let workspace_normalized = normalize_path(&workspace_resolved);
+    if workspace_normalized.starts_with(workspace) {
+        // Do not fall through to the output directory when the lexical path is
+        // inside the workspace but a symlink component leaves it.
+        reject_symlink_escape(workspace, &workspace_normalized)?;
+        return Ok(workspace_normalized);
     }
 
     if let Some(output_dir) = types::get_output_dir() {
         let output_root = PathBuf::from(&output_dir);
-        let input = Path::new(path);
         let resolved = if input.is_absolute() {
             input.to_path_buf()
         } else {
@@ -225,6 +235,7 @@ pub(super) fn resolve_within_workspace_or_output(path: &str, workspace: &Path) -
         };
         let normalized = normalize_path(&resolved);
         if normalized.starts_with(&output_root) {
+            reject_symlink_escape(&output_root, &normalized)?;
             return Ok(normalized);
         }
     }
@@ -258,6 +269,77 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
         }
     }
     components.iter().collect()
+}
+
+/// Reject a lexical path that follows a symlink out of `root`.
+///
+/// A symlink whose canonical target stays inside `root` is allowed. A dangling
+/// symlink is refused: `std::fs::write` would create the target outside `root`.
+/// A missing `root` cannot be a symlink yet, so the check waits until it exists.
+fn reject_symlink_escape(root: &Path, candidate: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(root) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(crate::Error::validation(format!(
+                "Failed to resolve directory {}: {err}",
+                root.display()
+            )));
+        }
+    }
+    let root_canon = root.canonicalize().map_err(|err| {
+        crate::Error::validation(format!(
+            "Failed to resolve directory {}: {err}",
+            root.display()
+        ))
+    })?;
+    let rel = match candidate.strip_prefix(root) {
+        Ok(rel) => rel,
+        Err(_) => {
+            bail!(
+                "Path escapes directory via symlink: {} (root: {})",
+                candidate.display(),
+                root_canon.display()
+            );
+        }
+    };
+
+    let mut cursor = root.to_path_buf();
+    for component in rel.components() {
+        cursor.push(component);
+        let meta = match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                return Err(crate::Error::validation(format!(
+                    "Failed to resolve path {}: {err}",
+                    cursor.display()
+                )));
+            }
+        };
+        if !meta.file_type().is_symlink() {
+            continue;
+        }
+        match cursor.canonicalize() {
+            Ok(canon) if canon.starts_with(&root_canon) => {}
+            Ok(canon) => {
+                bail!(
+                    "Path escapes directory via symlink: {} -> {} (root: {})",
+                    candidate.display(),
+                    canon.display(),
+                    root_canon.display()
+                );
+            }
+            Err(_) => {
+                bail!(
+                    "Path escapes directory via symlink: {} (root: {})",
+                    candidate.display(),
+                    root_canon.display()
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 // ─── Truncated JSON recovery ─────────────────────────────────────────────────

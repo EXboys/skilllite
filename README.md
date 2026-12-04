@@ -77,6 +77,7 @@ We built the most secure skill sandbox in the ecosystem (20/20 security score). 
 └──────────────────────────────────────────────────────────────┘
 ```
 
+Agent file tools (`read_file`, `write_file`, `search_replace`, `grep_files`, `list_directory`) refuse a symlink that points outside the workspace, including a dangling symlink that would create a file outside it.
 
 **Why two layers, not one?** Evolution without safety is reckless — evolved skills could exfiltrate data or consume unbounded resources. Safety without evolution is static — the Agent never improves. SkillLite welds them together: the evolution engine produces new prompts, memory, and skills; the sandbox layer ensures every evolved artifact passes L3 security scanning + OS-level isolation before execution. Evolution is auditable, rollbackable, and never modifies the core binary.
 
