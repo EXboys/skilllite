@@ -46,6 +46,48 @@ pub struct TranscriptMessage {
     pub llm_usage: Option<TranscriptLlmUsagePayload>,
 }
 
+/// A log stem belongs to `session_key` when it is exactly that key or
+/// `{session_key}-YYYY-MM-DD`. A longer key such as `schedule-daily-report`
+/// must not match session `schedule-daily`.
+pub(crate) fn session_stem_matches(stem: &str, session_key: &str) -> bool {
+    if session_key.is_empty() {
+        return false;
+    }
+    if stem == session_key {
+        return true;
+    }
+    let Some(rest) = stem.strip_prefix(session_key) else {
+        return false;
+    };
+    let Some(date) = rest.strip_prefix('-') else {
+        return false;
+    };
+    let bytes = date.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+}
+
+pub(crate) fn transcript_name_belongs_to_session(file_name: &str, session_key: &str) -> bool {
+    let Some(stem) = file_name.strip_suffix(".jsonl") else {
+        return false;
+    };
+    session_stem_matches(stem, session_key)
+}
+
+pub(crate) fn plan_name_belongs_to_session(file_name: &str, session_key: &str) -> bool {
+    let Some((stem, ext)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    if ext != "json" && ext != "jsonl" {
+        return false;
+    }
+    session_stem_matches(stem, session_key)
+}
+
 /// List transcript file paths for session, sorted by date (legacy first, then YYYY-MM-DD).
 pub(crate) fn list_transcript_paths(transcripts_dir: &Path, session_key: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
@@ -60,12 +102,12 @@ pub(crate) fn list_transcript_paths(transcripts_dir: &Path, session_key: &str) -
         return paths;
     };
     let prefix = format!("{}-", session_key);
-    let suffix = ".jsonl";
+    let legacy_name = format!("{session_key}.jsonl");
     for e in entries.flatten() {
         let path = e.path();
         if let Some(name) = path.file_name() {
             let name = name.to_string_lossy();
-            if name.starts_with(&prefix) && name.ends_with(suffix) {
+            if name != legacy_name && transcript_name_belongs_to_session(&name, session_key) {
                 paths.push(path);
             }
         }

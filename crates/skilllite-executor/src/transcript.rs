@@ -316,6 +316,54 @@ pub fn transcript_path_today(transcripts_dir: &Path, session_key: &str) -> PathB
     transcript_path_for_session(transcripts_dir, session_key, None)
 }
 
+/// A log filename belongs to `session_key` when the stem is exactly that key
+/// or `{session_key}-YYYY-MM-DD`.
+///
+/// A prefix check is not enough: session `schedule-daily` must not take
+/// `schedule-daily-report-2026-12-06.jsonl`.
+pub(crate) fn session_stem_matches(stem: &str, session_key: &str) -> bool {
+    if session_key.is_empty() {
+        return false;
+    }
+    if stem == session_key {
+        return true;
+    }
+    let Some(rest) = stem.strip_prefix(session_key) else {
+        return false;
+    };
+    let Some(date) = rest.strip_prefix('-') else {
+        return false;
+    };
+    is_iso_date(date)
+}
+
+fn is_iso_date(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+}
+
+pub(crate) fn transcript_name_belongs_to_session(file_name: &str, session_key: &str) -> bool {
+    let Some(stem) = file_name.strip_suffix(".jsonl") else {
+        return false;
+    };
+    session_stem_matches(stem, session_key)
+}
+
+pub(crate) fn plan_name_belongs_to_session(file_name: &str, session_key: &str) -> bool {
+    let Some((stem, ext)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    if ext != "json" && ext != "jsonl" {
+        return false;
+    }
+    session_stem_matches(stem, session_key)
+}
+
 /// List all transcript files for a session, sorted by date (legacy first, then YYYY-MM-DD).
 pub fn list_transcript_files(transcripts_dir: &Path, session_key: &str) -> Result<Vec<PathBuf>> {
     let legacy = transcripts_dir.join(format!("{}.jsonl", session_key));
@@ -332,15 +380,13 @@ pub fn list_transcript_files(transcripts_dir: &Path, session_key: &str) -> Resul
             transcripts_dir.display()
         )
     })?;
+    let legacy_name = format!("{session_key}.jsonl");
     for e in entries {
         let e = e?;
         let path = e.path();
         if let Some(name) = path.file_name() {
             let name = name.to_string_lossy();
-            if name.starts_with(session_key)
-                && name.ends_with(".jsonl")
-                && name != format!("{}.jsonl", session_key)
-            {
+            if name != legacy_name && transcript_name_belongs_to_session(&name, session_key) {
                 files.push(path);
             }
         }
@@ -424,5 +470,53 @@ mod tests {
             interval: Duration::ZERO,
         };
         assert!(should_sync_after_append(&path, policy));
+    }
+
+    #[test]
+    fn shorter_session_key_does_not_include_a_longer_session_log() {
+        let dir = unique_test_path("prefix-collision");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("schedule-daily-2026-12-06.jsonl"), "").unwrap();
+        std::fs::write(
+            dir.join("schedule-daily-report-2026-12-06.jsonl"),
+            "{\"content\":\"保留 中文\"}\n",
+        )
+        .unwrap();
+        let paths = list_transcript_files(&dir, "schedule-daily").unwrap();
+        let names: Vec<_> = paths
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["schedule-daily-2026-12-06.jsonl".to_string()]);
+        let kept =
+            std::fs::read_to_string(dir.join("schedule-daily-report-2026-12-06.jsonl")).unwrap();
+        assert!(kept.contains("保留 中文"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cjk_session_key_matches_only_its_own_dated_log() {
+        let dir = unique_test_path("cjk-session");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("每日-2026-12-06.jsonl"), "自己").unwrap();
+        std::fs::write(dir.join("每日-报告-2026-12-06.jsonl"), "别人 😀").unwrap();
+        std::fs::write(dir.join("每日.jsonl"), "旧").unwrap();
+        let paths = list_transcript_files(&dir, "每日").unwrap();
+        let names: Vec<_> = paths
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "每日.jsonl".to_string(),
+                "每日-2026-12-06.jsonl".to_string(),
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("每日-报告-2026-12-06.jsonl")).unwrap(),
+            "别人 😀"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -252,12 +252,9 @@ pub fn delete_session(session_key: &str) -> Result<(), String> {
     let plans_dir = chat_root.join("plans");
     if plans_dir.is_dir() {
         if let Ok(entries) = std::fs::read_dir(&plans_dir) {
-            let prefix = format!("{}-", session_key);
-            let exact = format!("{}.json", session_key);
-            let exact_jsonl = format!("{}.jsonl", session_key);
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
-                if name.starts_with(&prefix) || name == exact || name == exact_jsonl {
+                if super::transcript::plan_name_belongs_to_session(&name, session_key) {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
@@ -269,6 +266,7 @@ pub fn delete_session(session_key: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::transcript::plan_name_belongs_to_session;
     use super::list_transcript_paths;
 
     #[test]
@@ -309,6 +307,41 @@ mod tests {
         let paths = list_transcript_paths(&tmp, "default");
         assert_eq!(paths.len(), 1);
         assert!(paths[0].ends_with("default.jsonl"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn list_transcript_paths_ignores_a_longer_session_key() {
+        let tmp = std::env::temp_dir().join(format!(
+            "skilllite-transcript-prefix-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("schedule-daily-2026-12-06.jsonl"), "").unwrap();
+        std::fs::write(
+            tmp.join("schedule-daily-report-2026-12-06.jsonl"),
+            "保留 中文 😀",
+        )
+        .unwrap();
+        let paths = list_transcript_paths(&tmp, "schedule-daily");
+        let names: Vec<_> = paths
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["schedule-daily-2026-12-06.jsonl".to_string()]);
+        assert!(plan_name_belongs_to_session(
+            "schedule-daily-2026-12-06.json",
+            "schedule-daily"
+        ));
+        assert!(!plan_name_belongs_to_session(
+            "schedule-daily-report-2026-12-06.json",
+            "schedule-daily"
+        ));
+        assert_eq!(
+            std::fs::read_to_string(tmp.join("schedule-daily-report-2026-12-06.jsonl")).unwrap(),
+            "保留 中文 😀"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -314,10 +314,9 @@ fn load_plan_data(chat_root: &std::path::Path) -> Option<RecentPlan> {
                 .ok()?
                 .flatten()
                 .filter(|e| {
-                    e.path()
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .is_some_and(|n| n.starts_with(session_key))
+                    e.file_name().to_str().is_some_and(|name| {
+                        super::transcript::plan_name_belongs_to_session(name, session_key)
+                    })
                 })
                 .collect();
             candidates.sort_by_key(|e| {
