@@ -100,10 +100,11 @@ pub fn list_plan_files(plans_dir: &Path, session_key: &str) -> Result<Vec<PathBu
         .map(|(p, _)| p)
         .filter(|p| p.is_file())
         .filter(|p| {
-            p.extension().is_some_and(|e| e == "jsonl" || e == "json")
-                && p.file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|n| n.starts_with(session_key))
+            p.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    crate::transcript::plan_name_belongs_to_session(name, session_key)
+                })
         })
         .collect();
     files.sort_by(|a, b| {
@@ -117,4 +118,31 @@ pub fn list_plan_files(plans_dir: &Path, session_key: &str) -> Result<Vec<PathBu
             )
     });
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shorter_session_key_does_not_list_a_longer_session_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("schedule-daily-2026-12-06.jsonl"), "{}\n").unwrap();
+        std::fs::write(
+            dir.path().join("schedule-daily-report-2026-12-06.json"),
+            "{\"task\":\"保留 中文 😀\"}",
+        )
+        .unwrap();
+        let files = list_plan_files(dir.path(), "schedule-daily").unwrap();
+        let names: Vec<_> = files
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["schedule-daily-2026-12-06.jsonl".to_string()]);
+        assert!(
+            std::fs::read_to_string(dir.path().join("schedule-daily-report-2026-12-06.json"))
+                .unwrap()
+                .contains("保留 中文 😀")
+        );
+    }
 }
