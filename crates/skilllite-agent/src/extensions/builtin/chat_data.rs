@@ -20,11 +20,11 @@ pub(super) fn tool_definitions() -> Vec<ToolDefinition> {
                     "properties": {
                         "date": {
                             "type": "string",
-                            "description": "Optional. Date to read (YYYY-MM-DD or YYYYMMDD). If omitted, returns all available history. For 昨天/yesterday, use (today - 1 day). Check system prompt for current date."
+                            "description": "Optional. Date to read, exactly YYYY-MM-DD or YYYYMMDD. Any other text is rejected. If omitted, returns all available history. For 昨天/yesterday, use (today - 1 day). Check system prompt for current date."
                         },
                         "session_key": {
                             "type": "string",
-                            "description": "Optional. Use the session_key from system prompt (default: 'default'). For current interactive chat, use that value; do NOT use 'memory' — that is a different concept."
+                            "description": "Optional. Use the session_key from system prompt (default: 'default'). One name with no slashes or '..'. For current interactive chat, use that value; do NOT use 'memory' — that is a different concept."
                         }
                     },
                     "required": []
@@ -41,11 +41,11 @@ pub(super) fn tool_definitions() -> Vec<ToolDefinition> {
                     "properties": {
                         "date": {
                             "type": "string",
-                            "description": "Optional. Date (YYYY-MM-DD or YYYYMMDD). Default: today."
+                            "description": "Optional. Date, exactly YYYY-MM-DD or YYYYMMDD. Any other text is rejected. Default: today."
                         },
                         "session_key": {
                             "type": "string",
-                            "description": "Optional. Session key (default: 'default')."
+                            "description": "Optional. Session key (default: 'default'). One name with no slashes or '..'."
                         }
                     },
                     "required": []
@@ -118,26 +118,68 @@ fn chat_data_root() -> PathBuf {
     skilllite_executor::chat_root()
 }
 
-fn normalize_date(date: &str) -> String {
-    let s = date.trim().replace('-', "");
-    if s.len() == 8 {
-        format!("{}-{}-{}", &s[0..4], &s[4..6], &s[6..8])
+fn normalize_date(date: &str) -> Result<String> {
+    let trimmed = date.trim();
+    let compact = if is_iso_date(trimmed) {
+        // ASCII digits and '-' only, so these byte indexes are char boundaries.
+        format!("{}{}{}", &trimmed[0..4], &trimmed[5..7], &trimmed[8..10])
+    } else if is_compact_date(trimmed) {
+        trimmed.to_string()
     } else {
-        date.to_string()
+        return Err(crate::Error::validation(format!(
+            "Invalid date '{trimmed}'. Use YYYY-MM-DD or YYYYMMDD."
+        )));
+    };
+    Ok(format!(
+        "{}-{}-{}",
+        &compact[0..4],
+        &compact[4..6],
+        &compact[6..8]
+    ))
+}
+
+fn is_iso_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+}
+
+fn is_compact_date(value: &str) -> bool {
+    value.len() == 8 && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn require_session_key(raw: &str) -> Result<&str> {
+    let key = raw.trim();
+    if key.is_empty()
+        || key.contains('/')
+        || key.contains('\\')
+        || key.contains('\0')
+        || key.contains("..")
+    {
+        return Err(crate::Error::validation(format!(
+            "Invalid session_key '{key}'. Use a single name without path separators."
+        )));
     }
+    Ok(key)
 }
 
 // ─── Execution ──────────────────────────────────────────────────────────────
 
 pub(super) fn execute_chat_history(args: &Value) -> Result<String> {
-    let session_key = args
-        .get("session_key")
-        .and_then(|v| v.as_str())
-        .unwrap_or("default");
-    let date: Option<String> = args
-        .get("date")
-        .and_then(|v| v.as_str())
-        .map(normalize_date);
+    let session_key = require_session_key(
+        args.get("session_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default"),
+    )?;
+    let date = match args.get("date").and_then(|v| v.as_str()) {
+        Some(raw) => Some(normalize_date(raw)?),
+        None => None,
+    };
 
     let chat_root = chat_data_root();
     let transcripts_dir = chat_root.join("transcripts");
@@ -204,14 +246,15 @@ pub(super) fn execute_chat_history(args: &Value) -> Result<String> {
 }
 
 pub(super) fn execute_chat_plan(args: &Value) -> Result<String> {
-    let session_key = args
-        .get("session_key")
-        .and_then(|v| v.as_str())
-        .unwrap_or("default");
-    let date: Option<String> = args
-        .get("date")
-        .and_then(|v| v.as_str())
-        .map(normalize_date);
+    let session_key = require_session_key(
+        args.get("session_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default"),
+    )?;
+    let date = match args.get("date").and_then(|v| v.as_str()) {
+        Some(raw) => Some(normalize_date(raw)?),
+        None => None,
+    };
 
     let chat_root = chat_data_root();
     let plans_dir = chat_root.join("plans");
@@ -247,4 +290,60 @@ pub(super) fn execute_chat_plan(args: &Value) -> Result<String> {
         lines.push(format!("  {}. [{}] {}", i + 1, status, desc));
     }
     Ok(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{execute_chat_history, execute_chat_plan};
+    use serde_json::json;
+
+    #[test]
+    fn chat_history_rejects_cjk_month_day_without_panicking() {
+        let err = execute_chat_history(&json!({"date": "1月2日"})).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("YYYY-MM-DD"),
+            "expected a date validation error, got {msg}"
+        );
+        assert!(msg.contains("1月2日"), "{msg}");
+    }
+
+    #[test]
+    fn chat_plan_rejects_cjk_month_day_without_panicking() {
+        let err = execute_chat_plan(&json!({"date": "1月2日"})).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("YYYY-MM-DD"), "{msg}");
+        assert!(msg.contains("1月2日"), "{msg}");
+    }
+
+    #[test]
+    fn chat_history_rejects_session_key_path_escape() {
+        let err = execute_chat_history(&json!({
+            "session_key": "../../../../../tmp/skilllite-outside-secret"
+        }))
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Invalid session_key"),
+            "expected session_key rejection, got {msg}"
+        );
+        assert!(!msg.contains("SECRET"), "{msg}");
+    }
+
+    #[test]
+    fn chat_history_rejects_date_path_escape() {
+        let err = execute_chat_history(&json!({"date": "../../../../outside"})).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("YYYY-MM-DD"), "{msg}");
+    }
+
+    #[test]
+    fn chat_history_accepts_iso_compact_dates_and_unicode_session() {
+        for date in ["2026-12-07", "20261207"] {
+            let msg = execute_chat_history(&json!({"date": date, "session_key": "每日"}))
+                .unwrap_or_else(|err| panic!("date {date} should be accepted, got {err}"));
+            assert!(!msg.contains("SECRET"), "{msg}");
+            assert!(!msg.contains("Invalid"), "{msg}");
+        }
+    }
 }
