@@ -181,7 +181,7 @@
 
 | 变量 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `SKILLLITE_SANDBOX_LEVEL` | int | `3` | **推荐**。沙箱级别（1/2/3） |
+| `SKILLLITE_SANDBOX_LEVEL` | int | `3` | **推荐**。沙箱级别（1/2/3）。这是 MCP `execute_code` 的下限：工具参数不能选出更弱的级别。CLI `--sandbox-level` 和 Python SDK 仍使用调用方传入的级别。 |
 | `SKILLLITE_NO_SANDBOX` | bool | `false` | 禁用沙箱（不推荐） |
 | `SKILLLITE_ALLOW_LINUX_NAMESPACE_FALLBACK` | bool | `false` | **仅 Linux**。bwrap/firejail 缺失或执行失败时，允许退回到仅 PID/UTS/网络命名空间的弱隔离（**无** bwrap 级文件系统沙箱）；默认 `false` 为拒绝执行，与 Windows fail-closed 对齐。兼容 `SKILLBOX_ALLOW_LINUX_NAMESPACE_FALLBACK` |
 | `SKILLLITE_ALLOW_PLAYWRIGHT` | bool | `false` | 为使用 Playwright 的 Skill 放宽沙箱 |

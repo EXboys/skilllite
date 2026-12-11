@@ -181,7 +181,7 @@ Sandbox-related variables are read through the **config layer** (`SandboxEnvConf
 
 | Variable | Type | Default | Description |
 |----------|------|---------|-------------|
-| `SKILLLITE_SANDBOX_LEVEL` | int | `3` | **Recommended**. Sandbox level (1/2/3) |
+| `SKILLLITE_SANDBOX_LEVEL` | int | `3` | **Recommended**. Sandbox level (1/2/3). Floor for MCP `execute_code`: a tool argument cannot select a weaker level. CLI `--sandbox-level` and the Python SDK still use the level the caller passes. |
 | `SKILLLITE_NO_SANDBOX` | bool | `false` | Disable sandbox (not recommended) |
 | `SKILLLITE_ALLOW_LINUX_NAMESPACE_FALLBACK` | bool | `false` | **Linux only**. If bubblewrap/firejail are missing or fail, allow a weak fallback using PID/UTS/network namespaces only (**no** bwrap-style filesystem sandbox). Default `false` refuses execution (fail-closed, aligned with Windows). Legacy: `SKILLBOX_ALLOW_LINUX_NAMESPACE_FALLBACK` |
 | `SKILLLITE_ALLOW_PLAYWRIGHT` | bool | `false` | Relax sandbox for Playwright Skills |

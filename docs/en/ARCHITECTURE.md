@@ -528,9 +528,9 @@ Agent chat and Desktop Assistant surfaces receive a structured `wiki_update_sugg
 | `get_skill_info` | Get skill detailed information |
 | `run_skill` | Execute skill (with two-phase security scan confirmation) |
 | `scan_code` | Scan code for security issues |
-| `execute_code` | Execute code (with two-phase security scan confirmation) |
+| `execute_code` | Execute code (with two-phase security scan confirmation). `sandbox_level` cannot go below `SKILLLITE_SANDBOX_LEVEL` (default 3). |
 
-**Two-Phase Confirmation**: Scan first, then execute after user confirms. Scan result cache TTL: 300 seconds.
+**Two-Phase Confirmation**: Scan first, then execute after user confirms. Scan result cache TTL: 300 seconds. The model cannot use `sandbox_level: 1` to skip isolation unless the process policy is already level 1.
 
 ---
 

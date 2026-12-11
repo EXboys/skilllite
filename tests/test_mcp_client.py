@@ -108,7 +108,7 @@ print(json.dumps(result))
                 arguments={
                     "language": "python",
                     "code": safe_code,
-                    "sandbox_level": 2  # Use level 2 to skip security scan
+                    "sandbox_level": 2  # Request level 2; the server raises it to SKILLLITE_SANDBOX_LEVEL when that floor is higher. Safe code still runs.
                 }
             )
             
