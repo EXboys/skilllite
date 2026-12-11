@@ -100,7 +100,7 @@ pub(super) fn get_mcp_tools() -> Vec<Value> {
                     "sandbox_level": {
                         "type": "integer",
                         "default": 3,
-                        "description": "Sandbox security level: 1=no sandbox, 2=sandbox only, 3=sandbox+security scan (default)",
+                        "description": "Requested sandbox level: 1=no sandbox, 2=sandbox only, 3=sandbox+security scan. The server raises a request that is weaker than SKILLLITE_SANDBOX_LEVEL (default 3). This argument cannot turn the sandbox off when the process policy is 2 or 3.",
                         "enum": [1, 2, 3]
                     }
                 },

@@ -526,9 +526,9 @@ Agent chat 和 Desktop Assistant 在 replan 或重复工具失败后会收到结
 | `get_skill_info` | 获取 skill 详细信息 |
 | `run_skill` | 执行 skill（带安全扫描两阶段确认） |
 | `scan_code` | 扫描代码安全性 |
-| `execute_code` | 执行代码（带安全扫描两阶段确认） |
+| `execute_code` | 执行代码（带安全扫描两阶段确认）。`sandbox_level` 不能低于 `SKILLLITE_SANDBOX_LEVEL`（默认 3）。 |
 
-**两阶段确认机制**：先扫描（scan），用户确认后再执行（confirm）。扫描结果缓存 TTL 300 秒。
+**两阶段确认机制**：先扫描（scan），用户确认后再执行（confirm）。扫描结果缓存 TTL 300 秒。除非进程策略本身已是 1 级，模型不能用 `sandbox_level: 1` 关掉隔离。
 
 ---
 

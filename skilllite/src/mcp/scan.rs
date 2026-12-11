@@ -43,6 +43,42 @@ fn parse_sandbox_level_arg(arguments: &Value) -> Result<Option<u8>> {
     }
 }
 
+fn sandbox_rank(level: SandboxLevel) -> u8 {
+    match level {
+        SandboxLevel::Level1 => 1,
+        SandboxLevel::Level2 => 2,
+        SandboxLevel::Level3 => 3,
+    }
+}
+
+fn requested_sandbox_level(level: u8) -> SandboxLevel {
+    match level {
+        1 => SandboxLevel::Level1,
+        2 => SandboxLevel::Level2,
+        _ => SandboxLevel::Level3,
+    }
+}
+
+/// Keep an MCP `execute_code` request from running below the process policy.
+///
+/// The tool argument is chosen by the model. `SKILLLITE_SANDBOX_LEVEL` (default 3)
+/// is the floor. A request may ask for a stricter level, not a weaker one.
+fn clamp_sandbox_level(policy: SandboxLevel, requested: Option<u8>) -> SandboxLevel {
+    let Some(level) = requested else {
+        return policy;
+    };
+    let requested_level = requested_sandbox_level(level);
+    if sandbox_rank(requested_level) < sandbox_rank(policy) {
+        policy
+    } else {
+        requested_level
+    }
+}
+
+fn effective_mcp_sandbox_level(requested: Option<u8>) -> SandboxLevel {
+    clamp_sandbox_level(SandboxLevel::from_env_or_cli(None), requested)
+}
+
 /// Handle the `scan_code` tool call.
 pub(super) fn handle_scan_code(server: &mut McpServer, arguments: &Value) -> Result<String> {
     let language = arguments
@@ -271,7 +307,8 @@ pub(super) fn handle_execute_code(server: &mut McpServer, arguments: &Value) -> 
     let scan_id = arguments.get("scan_id").and_then(|v| v.as_str());
     let sandbox_level_arg = parse_sandbox_level_arg(arguments)?;
 
-    let sandbox_level = SandboxLevel::from_env_or_cli(sandbox_level_arg);
+    // The model supplies this argument. Do not let it drop below the process policy.
+    let sandbox_level = effective_mcp_sandbox_level(sandbox_level_arg);
 
     // For Level 3: automatic security scan
     if sandbox_level == SandboxLevel::Level3 {
@@ -433,5 +470,41 @@ mod tests {
         );
         assert!(parse_sandbox_level_arg(&json!({"sandbox_level": "3"})).is_err());
         assert!(parse_sandbox_level_arg(&json!({"sandbox_level": 9})).is_err());
+    }
+
+    #[test]
+    fn execute_code_request_cannot_weaken_the_sandbox_policy() {
+        assert_eq!(
+            clamp_sandbox_level(SandboxLevel::Level3, Some(1)),
+            SandboxLevel::Level3
+        );
+        assert_eq!(
+            clamp_sandbox_level(SandboxLevel::Level3, Some(2)),
+            SandboxLevel::Level3
+        );
+        assert_eq!(
+            clamp_sandbox_level(SandboxLevel::Level3, None),
+            SandboxLevel::Level3
+        );
+        assert_eq!(
+            clamp_sandbox_level(SandboxLevel::Level2, Some(1)),
+            SandboxLevel::Level2
+        );
+    }
+
+    #[test]
+    fn execute_code_request_can_ask_for_a_stricter_sandbox() {
+        assert_eq!(
+            clamp_sandbox_level(SandboxLevel::Level1, Some(3)),
+            SandboxLevel::Level3
+        );
+        assert_eq!(
+            clamp_sandbox_level(SandboxLevel::Level1, None),
+            SandboxLevel::Level1
+        );
+        assert_eq!(
+            clamp_sandbox_level(SandboxLevel::Level2, Some(3)),
+            SandboxLevel::Level3
+        );
     }
 }
