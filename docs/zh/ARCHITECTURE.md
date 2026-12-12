@@ -601,7 +601,7 @@ metadata:
 | `license` | 否 | 许可证名称或引用 |
 | `compatibility` | 否 | 环境要求，最多 500 字符（用于推断网络权限、语言和依赖） |
 | `metadata` | 否 | 额外元数据（author、version 等） |
-| `allowed-tools` | 否 | 预批准的工具列表（实验性） |
+| `allowed-tools` | 否 | 预批准的工具列表（实验性）。bash-tool 命令在交给 `sh -c` 之前会检查 shell 元字符：命令拼接以及未加引号的 `&`、`<`、`>` 会被拒绝。URL 里的 `&` 需要放在引号内。 |
 
 #### 9.2 从 `compatibility` 字段推断配置
 

@@ -603,7 +603,7 @@ metadata:
 | `license` | No | License name or reference |
 | `compatibility` | No | Environment requirements, max 500 chars (infers network permissions, language, and dependencies) |
 | `metadata` | No | Additional metadata (author, version, etc.) |
-| `allowed-tools` | No | Pre-approved tool list (experimental) |
+| `allowed-tools` | No | Pre-approved tool list (experimental). Bash-tool commands are checked before `sh -c`: chaining and unquoted `&`, `<`, and `>` are rejected. Quote a URL that contains `&`. |
 
 #### 9.2 Auto-Inference from `compatibility` Field
 

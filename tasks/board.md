@@ -1,6 +1,6 @@
 # Task Board
 
-Last updated: 2026-10-28 (TASK-2026-074 Codex sandbox runtime done)
+Last updated: 2026-12-12 (TASK-2026-093 bash-tool shell metacharacters)
 
 ## In Progress
 
@@ -18,6 +18,7 @@ Last updated: 2026-10-28 (TASK-2026-074 Codex sandbox runtime done)
 
 ## Done
 
+- `TASK-2026-093-bash-tool-shell-meta` - Status: `done` - Owner: `agent`
 - `TASK-2026-074-agent-sandbox-codex` - Status: `done` - Owner: `agent`
 - `TASK-2026-073-agent-sandbox-nft-cgroup-path` - Status: `done` - Owner: `agent`
 - `TASK-2026-072-cargo-audit-2026-10` - Status: `done` - Owner: `agent`

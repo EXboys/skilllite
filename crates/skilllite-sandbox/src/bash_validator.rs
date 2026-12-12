@@ -7,7 +7,9 @@
 //! ## Security Layers
 //!
 //! 1. **Chain operator detection** — blocks `;`, `&&`, `||`, `|`, backticks,
-//!    `$(...)`, `${...}`, newlines, and other injection vectors.
+//!    `$(...)`, `${...}`, newlines, and other injection vectors. Unquoted
+//!    `&`, `<`, and `>` are rejected as well: `sh -c` treats them as
+//!    backgrounding and redirection, so `cmd & other` runs `other`.
 //! 2. **Allowed prefix matching** — command must start with one of the
 //!    `allowed-tools: Bash(prefix:*)` patterns declared in SKILL.md.
 //! 3. **Blocked prefix check** — dangerous commands (rm, sudo, sh, curl, etc.)
@@ -41,6 +43,12 @@ pub enum BashValidationError {
 
     #[error("Command starts with blocked prefix '{0}'")]
     BlockedPrefix(String),
+
+    #[error("Command contains unquoted shell metacharacter '{0}'")]
+    UnquotedMeta(char),
+
+    #[error("Command has an unclosed quote")]
+    UnclosedQuote,
 
     #[error("Empty command")]
     EmptyCommand,
@@ -124,6 +132,11 @@ pub fn validate_bash_command(
         }
     }
 
+    // `&`, `<`, and `>` are shell syntax even without surrounding spaces.
+    // `sh -c 'tool open https://example.com?q=1&echo INJECTED'` runs `echo`.
+    // The same characters are literal inside quotes, which is how a URL keeps `&`.
+    reject_unquoted_shell_meta(trimmed)?;
+
     // 2. Check against blocked prefixes
     //    We extract the first "word" (space-delimited) and compare.
     let first_word = trimmed.split_whitespace().next().unwrap_or("");
@@ -154,6 +167,38 @@ pub fn validate_bash_command(
         });
     }
 
+    Ok(())
+}
+
+/// Reject `&`, `<`, and `>` outside quotes, and reject an unclosed quote.
+///
+/// A backslash outside quotes escapes the next character, so `\&` is literal.
+/// Inside double quotes, a backslash escapes the next character. Inside single
+/// quotes, every character is literal until the closing quote.
+fn reject_unquoted_shell_meta(cmd: &str) -> Result<(), BashValidationError> {
+    let mut chars = cmd.chars();
+    let mut quote: Option<char> = None;
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            if q == '"' && c == '\\' {
+                let _ = chars.next();
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '\\' => {
+                let _ = chars.next();
+            }
+            '\'' | '"' => quote = Some(c),
+            '&' | '<' | '>' => return Err(BashValidationError::UnquotedMeta(c)),
+            _ => {}
+        }
+    }
+    if quote.is_some() {
+        return Err(BashValidationError::UnclosedQuote);
+    }
     Ok(())
 }
 
@@ -346,5 +391,100 @@ mod tests {
         let patterns = agent_browser_patterns();
         let result = validate_bash_command("\u{ff53}\u{ff55}\u{ff44}\u{ff4f} whoami", &patterns);
         assert!(matches!(result, Err(BashValidationError::BlockedPrefix(_))));
+    }
+
+    #[test]
+    fn test_reject_unquoted_ampersand_runs_second_command() {
+        let patterns = agent_browser_patterns();
+        let result = validate_bash_command(
+            "agent-browser open https://example.com?q=1&echo INJECTED",
+            &patterns,
+        );
+        assert!(matches!(
+            result,
+            Err(BashValidationError::UnquotedMeta('&'))
+        ));
+    }
+
+    #[test]
+    fn test_reject_ampersand_without_spaces() {
+        let patterns = agent_browser_patterns();
+        let result = validate_bash_command("agent-browser open x.com&echo INJECTED", &patterns);
+        assert!(matches!(
+            result,
+            Err(BashValidationError::UnquotedMeta('&'))
+        ));
+    }
+
+    #[test]
+    fn test_reject_unquoted_redirect_write() {
+        let patterns = agent_browser_patterns();
+        let result = validate_bash_command("agent-browser open x.com > /tmp/out", &patterns);
+        assert!(matches!(
+            result,
+            Err(BashValidationError::UnquotedMeta('>'))
+        ));
+    }
+
+    #[test]
+    fn test_reject_unquoted_redirect_read() {
+        let patterns = agent_browser_patterns();
+        let result = validate_bash_command("agent-browser open x.com < /etc/passwd", &patterns);
+        assert!(matches!(
+            result,
+            Err(BashValidationError::UnquotedMeta('<'))
+        ));
+    }
+
+    #[test]
+    fn test_allow_ampersand_inside_double_quotes() {
+        let patterns = agent_browser_patterns();
+        assert!(validate_bash_command(
+            "agent-browser open \"https://example.com?a=1&b=2\"",
+            &patterns
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn test_allow_ampersand_inside_single_quotes() {
+        let patterns = agent_browser_patterns();
+        assert!(validate_bash_command(
+            "agent-browser open 'https://example.com?a=1&b=2'",
+            &patterns
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn test_allow_quoted_cjk_url_and_reject_unquoted_fullwidth_ampersand() {
+        let patterns = agent_browser_patterns();
+        assert!(validate_bash_command(
+            "agent-browser open \"https://例子.测试?a=1&b=2\"",
+            &patterns
+        )
+        .is_ok());
+        // U+FF06 FULLWIDTH AMPERSAND normalizes to '&' under NFKC.
+        let result = validate_bash_command("agent-browser 打开 x.com\u{ff06}echo 注入", &patterns);
+        assert!(matches!(
+            result,
+            Err(BashValidationError::UnquotedMeta('&'))
+        ));
+    }
+
+    #[test]
+    fn test_reject_unclosed_quote_around_ampersand() {
+        let patterns = agent_browser_patterns();
+        let result = validate_bash_command(
+            "agent-browser open \"https://example.com?a=1&b=2",
+            &patterns,
+        );
+        assert!(matches!(result, Err(BashValidationError::UnclosedQuote)));
+    }
+
+    #[test]
+    fn test_allow_escaped_ampersand() {
+        let patterns = agent_browser_patterns();
+        assert!(validate_bash_command(r"agent-browser open x.com\&keep", &patterns).is_ok());
     }
 }
