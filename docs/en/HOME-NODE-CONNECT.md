@@ -68,7 +68,7 @@ Sandbox
 1. The phone gives the connect service one message, with `user_id` and this turn's `run_id`.
 2. The connect service sends it down the WebSocket this computer already opened.
 3. The computer calls `run` with the subscription bound to that user. stdout comes from `claude -p … --output-format stream-json --verbose`.
-4. Each JSON line goes back to the connect service. Tokens that start with `sk-` are replaced with `[redacted]` first.
+4. Each JSON line goes back to the connect service. Tokens that start with `sk-` are replaced with `[redacted]` first. An ASCII letter, digit, or underscore immediately before `sk-` keeps the text, so a word such as `task-` is unchanged.
 5. The connect service stores the line by `run_id` and pushes SSE to the phone in order: text, `tool_use`, `tool_result`. At the end it sends `done` with the exit status. SSE does not carry login or the pool.
 
 Proposed line:
