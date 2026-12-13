@@ -68,7 +68,7 @@ Agent Doctor 的团队版按现有的编译期安装包保留，不改目录结�
 1. 手机把一句话交给连接服务，带上 `user_id` 和这次的 `run_id`。
 2. 连接服务沿这台电脑已经建立的 WebSocket 送下去。
 3. 电脑用该用户绑定的订阅号调用 `run`。stdout 为 `claude -p … --output-format stream-json --verbose`。
-4. 每一行 JSON 送回连接服务。`sk-` 开头的密钥先写成 `[redacted]`。
+4. 每一行 JSON 送回连接服务。`sk-` 开头的密钥先写成 `[redacted]`。紧挨在 `sk-` 前面的 ASCII 字母、数字或下划线会保留原文，因此 `task-` 这类词不会被改写。
 5. 连接服务按 `run_id` 保存，并用 SSE 按顺序推给手机：正文、`tool_use`、`tool_result`。结束时发 `done`，带上退出状态。SSE 不承担登录和号池。
 
 拟定中的一行：
