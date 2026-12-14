@@ -286,6 +286,24 @@ pub fn build_evolution_status_snapshot(params: &EvolutionStatusParams) -> Evolut
     }
 }
 
+/// Preview an evolution-log reason for the human status report.
+///
+/// Long reasons are cut at a UTF-8 boundary near 47 bytes. Byte slicing panics
+/// when a CJK or emoji character straddles that index, which is common for
+/// parse-failure reasons that embed raw model text.
+fn clip_status_reason(reason: &str) -> String {
+    const MAX_BYTES: usize = 50;
+    const KEEP_BYTES: usize = 47;
+    if reason.len() <= MAX_BYTES {
+        return reason.to_string();
+    }
+    let mut end = KEEP_BYTES.min(reason.len());
+    while end > 0 && !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &reason[..end])
+}
+
 /// `skilllite evolution status` — human table or JSON snapshot.
 pub fn cmd_status(json: bool, workspace: &str, periodic_anchor_unix: Option<i64>) -> Result<()> {
     if json {
@@ -405,11 +423,7 @@ fn cmd_status_human(workspace: &str) -> Result<()> {
             t if t.contains("rolled_back") => "🔙",
             _ => "  ",
         };
-        let reason_short = if reason.len() > 50 {
-            format!("{}...", &reason[..47])
-        } else {
-            reason
-        };
+        let reason_short = clip_status_reason(&reason);
         println!("  {} {} {} {}", icon, date, etype, reason_short);
         if !target.is_empty() {
             println!("     └─ target: {}", target);
@@ -422,6 +436,35 @@ fn cmd_status_human(workspace: &str) -> Result<()> {
     println!();
 
     Ok(())
+}
+
+#[cfg(test)]
+mod reason_clip_tests {
+    use super::clip_status_reason;
+
+    #[test]
+    fn clip_status_reason_keeps_short_and_ascii_previews() {
+        assert_eq!(clip_status_reason("short"), "short");
+        let ascii = "a".repeat(60);
+        let clipped = clip_status_reason(&ascii);
+        assert_eq!(clipped, format!("{}...", "a".repeat(47)));
+    }
+
+    #[test]
+    fn clip_status_reason_does_not_panic_when_cjk_straddles_byte_47() {
+        let reason = format!("parse error — raw: {}", "中".repeat(80));
+        assert!(reason.len() > 50);
+        assert!(
+            !reason.is_char_boundary(47),
+            "fixture must straddle the old byte cut"
+        );
+        let clipped = clip_status_reason(&reason);
+        assert!(clipped.ends_with("..."));
+        let body = clipped.trim_end_matches("...");
+        assert!(reason.starts_with(body));
+        assert!(body.len() <= 47);
+        assert!(body.len() + "...".len() < reason.len());
+    }
 }
 
 #[cfg(test)]
