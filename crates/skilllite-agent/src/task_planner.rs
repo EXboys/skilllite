@@ -360,10 +360,15 @@ impl TaskPlanner {
     pub(crate) fn parse_task_list(&self, raw: &str) -> Result<Vec<Task>> {
         let mut cleaned = raw.trim().to_string();
 
-        // Strip <think>…</think> blocks (reasoning models)
+        // Strip <think>…</think> blocks (reasoning models).
+        // Search for the closer only after the current opener. A leftover
+        // `</think>` before `<think>` must not pair with that later opener:
+        // doing so copies the text between the tags and the string grows
+        // without bound.
         while let Some(start) = cleaned.find("<think>") {
-            if let Some(end) = cleaned.find("</think>") {
-                let end_tag_end = end + "</think>".len();
+            let after_open = start + "<think>".len();
+            if let Some(rel_end) = cleaned[after_open..].find("</think>") {
+                let end_tag_end = after_open + rel_end + "</think>".len();
                 cleaned = format!("{}{}", &cleaned[..start], &cleaned[end_tag_end..]);
             } else {
                 // Unclosed <think> — drop everything from <think> onwards
@@ -775,6 +780,46 @@ mod tests {
 
         let empty = planner.parse_task_list("[]").unwrap();
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn parse_task_list_strips_paired_think_block_before_json() {
+        let planner = TaskPlanner::new(None, None, None);
+        let raw = "<think>先想一步</think>\n[{\"id\": 1, \"description\": \"列出文件\", \"completed\": false}]";
+        let tasks = planner.parse_task_list(raw).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].description, "列出文件");
+    }
+
+    #[test]
+    fn parse_task_list_returns_when_think_closer_precedes_opener() {
+        let planner = TaskPlanner::new(None, None, None);
+        let raw = "</think>前言<think>残留推理\n[{\"id\": 1, \"description\": \"继续\", \"completed\": false}]";
+        let err = planner
+            .parse_task_list(raw)
+            .expect_err("JSON after an unclosed later <think> is dropped with that block");
+        assert_eq!(
+            err.to_string(),
+            "No valid JSON task array found in LLM response"
+        );
+    }
+
+    #[test]
+    fn parse_task_list_keeps_json_before_unclosed_think_after_stray_closer() {
+        let planner = TaskPlanner::new(None, None, None);
+        let raw = "</think>\n[{\"id\": 1, \"description\": \"继续\", \"completed\": false}]\n<think>残留推理";
+        let tasks = planner.parse_task_list(raw).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].description, "继续");
+    }
+
+    #[test]
+    fn parse_task_list_drops_unclosed_think_block() {
+        let planner = TaskPlanner::new(None, None, None);
+        let raw = "[{\"id\": 1, \"description\": \"保留\", \"completed\": false}]\n<think>未闭合";
+        let tasks = planner.parse_task_list(raw).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].description, "保留");
     }
 
     #[test]
