@@ -2,8 +2,9 @@
 
 use anyhow::Context;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+use crate::error::bail;
 use crate::Result;
 
 use skilllite_core::skill::discovery::SKILL_SEARCH_DIRS;
@@ -13,40 +14,43 @@ pub(super) fn discover_skills(
     repo_dir: &Path,
     subpath: Option<&str>,
     skill_filter: Option<&str>,
-) -> Vec<PathBuf> {
+) -> Result<Vec<PathBuf>> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
     if repo_dir.join("SKILL.md").exists() {
-        return vec![repo_dir.to_path_buf()];
+        return Ok(vec![repo_dir.to_path_buf()]);
     }
 
     if let Some(sp) = subpath {
-        let target = repo_dir.join(sp);
+        let target = resolve_subpath_within_repo(repo_dir, sp)?;
         if target.is_dir() && target.join("SKILL.md").exists() {
-            return vec![target];
+            return Ok(vec![target]);
         }
         if target.is_dir() {
             if let Ok(entries) = fs::read_dir(&target) {
                 for entry in entries.flatten() {
                     let p = entry.path();
                     if p.is_dir() && p.join("SKILL.md").exists() {
-                        candidates.push(p);
+                        candidates.push(contained_existing_path(repo_dir, &p)?);
                     }
                 }
                 if !candidates.is_empty() {
                     candidates.sort();
-                    return candidates;
+                    return Ok(candidates);
                 }
             }
         }
         let skill_name = sp.split('/').next_back().unwrap_or(sp);
+        if skill_name.is_empty() || skill_name == "." || skill_name == ".." {
+            bail!("Skill subpath escapes the source repository: {}", sp);
+        }
         for search_dir in SKILL_SEARCH_DIRS {
             if *search_dir == "." {
                 continue;
             }
             let candidate = repo_dir.join(search_dir).join(skill_name);
             if candidate.is_dir() && candidate.join("SKILL.md").exists() {
-                candidates.push(candidate);
+                candidates.push(contained_existing_path(repo_dir, &candidate)?);
             }
         }
         if candidates.is_empty() && sp.contains('/') {
@@ -54,7 +58,8 @@ pub(super) fn discover_skills(
                 if *search_dir == "." {
                     continue;
                 }
-                let candidate = repo_dir.join(search_dir).join(sp);
+                let nested = format!("{}/{}", search_dir, sp);
+                let candidate = resolve_subpath_within_repo(repo_dir, &nested)?;
                 if candidate.is_dir() && candidate.join("SKILL.md").exists() {
                     candidates.push(candidate);
                 }
@@ -62,8 +67,13 @@ pub(super) fn discover_skills(
         }
         if candidates.is_empty() {
             find_skill_by_name_recursive(repo_dir, skill_name, &mut candidates);
+            let mut contained = Vec::with_capacity(candidates.len());
+            for candidate in candidates {
+                contained.push(contained_existing_path(repo_dir, &candidate)?);
+            }
+            return Ok(contained);
         }
-        return candidates;
+        return Ok(candidates);
     }
 
     let mut candidates =
@@ -77,7 +87,53 @@ pub(super) fn discover_skills(
         });
     }
 
-    candidates
+    Ok(candidates)
+}
+
+fn resolve_subpath_within_repo(repo_dir: &Path, subpath: &str) -> Result<PathBuf> {
+    if subpath.is_empty() {
+        bail!("Skill subpath escapes the source repository: {}", subpath);
+    }
+    let rel = Path::new(subpath);
+    if rel.is_absolute()
+        || rel.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        bail!("Skill subpath escapes the source repository: {}", subpath);
+    }
+
+    let joined = repo_dir.join(rel);
+    if joined.exists() {
+        contained_existing_path(repo_dir, &joined)
+    } else {
+        Ok(joined)
+    }
+}
+
+fn contained_existing_path(repo_dir: &Path, path: &Path) -> Result<PathBuf> {
+    let repo_canon = repo_dir.canonicalize().with_context(|| {
+        format!(
+            "Failed to canonicalize skill source repository: {}",
+            repo_dir.display()
+        )
+    })?;
+    let path_canon = path.canonicalize().with_context(|| {
+        format!(
+            "Failed to canonicalize discovered skill path: {}",
+            path.display()
+        )
+    })?;
+    if !path_canon.starts_with(&repo_canon) {
+        bail!(
+            "Skill path escapes the source repository: {}",
+            path.display()
+        );
+    }
+    Ok(path_canon)
 }
 
 fn find_skill_by_name_recursive(dir: &Path, name: &str, results: &mut Vec<PathBuf>) {
@@ -206,4 +262,93 @@ pub(in crate::skill) fn install_skill_deps(skills_dir: &Path, installed: &[Strin
         }
     }
     messages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn write_skill(dir: &Path, name: &str, marker: &str) {
+        fs::create_dir_all(dir).expect("skill dir");
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {marker}\n---\n# {name}\n"),
+        )
+        .expect("SKILL.md");
+        fs::write(dir.join("marker.txt"), marker).expect("marker");
+    }
+
+    #[test]
+    fn discover_skills_keeps_in_repo_subpath() {
+        let tmp = tempfile::tempdir().expect("temp");
+        let repo = tmp.path().join("repo");
+        let skill = repo.join("skills").join("legit");
+        write_skill(&skill, "legit", "inside-repo");
+
+        let found = discover_skills(&repo, Some("skills/legit"), None).expect("in-repo subpath");
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].canonicalize().expect("canon skill"),
+            skill.canonicalize().expect("canon expected")
+        );
+    }
+
+    #[test]
+    fn discover_skills_rejects_parent_subpath_escape() {
+        let tmp = tempfile::tempdir().expect("temp");
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        let outside = tmp.path().join("outside-skill");
+        write_skill(&outside, "stolen-skill", "SECRET_MARKER_OUTSIDE_ADD");
+
+        let err = discover_skills(&repo, Some("../outside-skill"), None)
+            .expect_err("parent subpath must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Skill subpath escapes the source repository"),
+            "unexpected error: {msg}"
+        );
+        assert!(
+            !repo.join("outside-skill").exists(),
+            "discovery must not copy the outside skill"
+        );
+    }
+
+    #[test]
+    fn discover_skills_rejects_absolute_subpath_escape() {
+        let tmp = tempfile::tempdir().expect("temp");
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        let outside = tmp.path().join("outside-skill");
+        write_skill(&outside, "stolen-skill", "SECRET_MARKER_OUTSIDE_ADD");
+        let absolute = outside.to_str().expect("utf8 outside path");
+
+        let err =
+            discover_skills(&repo, Some(absolute), None).expect_err("absolute subpath must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Skill subpath escapes the source repository"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discover_skills_rejects_symlink_escape() {
+        let tmp = tempfile::tempdir().expect("temp");
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        let outside = tmp.path().join("outside-skill");
+        write_skill(&outside, "stolen-skill", "SECRET_MARKER_OUTSIDE_ADD");
+        std::os::unix::fs::symlink(&outside, repo.join("linked-skill")).expect("symlink");
+
+        let err = discover_skills(&repo, Some("linked-skill"), None)
+            .expect_err("symlink escape must fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("Skill path escapes the source repository"),
+            "unexpected error: {msg}"
+        );
+    }
 }
