@@ -5,7 +5,7 @@
 - 2026-12-30:
   - Progress: Reproduced `skilllite add` installing a skill from outside the clone via `../outside-skill` and an absolute subpath. Task renamed from the checkout-local 075 id to 097. Discovery now rejects escaping subpaths. Regression tests, CLI recheck, and docs landed.
   - Blockers: none
-  - Next step: open the pull request.
+  - Next step: wait for review of PR #200.
 
 ## Checkpoints
 
