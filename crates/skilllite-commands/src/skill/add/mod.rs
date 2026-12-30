@@ -87,7 +87,7 @@ pub fn cmd_add(
             &repo_dir,
             parsed.subpath.as_deref(),
             parsed.skill_filter.as_deref(),
-        );
+        )?;
 
         if skills.is_empty() {
             eprintln!("   No skills found (no SKILL.md files detected)");
@@ -270,7 +270,7 @@ pub fn update_skill_from_source(
         td
     };
 
-    let skills = discover_skills(&repo_dir, parsed.subpath.as_deref(), Some(skill_name));
+    let skills = discover_skills(&repo_dir, parsed.subpath.as_deref(), Some(skill_name))?;
 
     let skill_path = skills
         .into_iter()

@@ -1,10 +1,14 @@
 # Task Board
 
-Last updated: 2026-10-28 (TASK-2026-074 Codex sandbox runtime done)
+Last updated: 2026-12-30 (TASK-2026-097 add subpath containment in review)
 
 ## In Progress
 
 - None.
+
+## Review
+
+- `TASK-2026-097-add-subpath-containment` - Status: `in_review` - Owner: `agent`
 
 ## Ready
 

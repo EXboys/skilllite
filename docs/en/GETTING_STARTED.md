@@ -69,6 +69,7 @@ skilllite init             # Initialize project (sandbox + .skills/ + download s
 skilllite init --skip-deps # Skip dependency installation
 skilllite status           # Check installation status
 skilllite add owner/repo   # Add skills from GitHub
+# Tree URL / owner/repo/subpath must stay inside the cloned repo; `..` and absolute subpaths are rejected.
 skilllite list             # List installed skills
 skilllite chat             # Interactive agent chat
 skilllite mcp              # Start MCP server (requires pip install skilllite[mcp])

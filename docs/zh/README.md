@@ -319,6 +319,8 @@ skilllite add owner/repo                    # 添加 GitHub 仓库中的所有 s
 skilllite add owner/repo@skill-name         # 按名称添加指定 skill
 skilllite add ./local-path                  # 从本地目录添加
 skilllite add ./downloaded-skill.zip        # 从本地下载好的 ZIP 技能包添加
+# GitHub tree URL 和 owner/repo/subpath 的子路径必须位于克隆出的仓库内。
+# 含 `..` 或绝对路径的子路径会被拒绝。
 skilllite import-openclaw-skills            # 从 OpenClaw 风格目录导入（workspace/skills、~/.openclaw/skills 等）
 skilllite claw migrate --dry-run            # OpenClaw → SkillLite：技能、SOUL/MEMORY Markdown、可选密钥
 skilllite list                              # 列出所有已安装 skills
